@@ -283,7 +283,7 @@ void prepare_delegated(addon::Invocation_context& context)
         context.fail(addon::Result_status::CANCELLED, "cancelled");
         return;
     }
-    if (!launch || !version_is_at_least(launch->version, k_minimum_major, k_minimum_minor, k_minimum_patch)) {
+    if (!launch || !addon::version_is_at_least(launch->version, k_minimum_major, k_minimum_minor, k_minimum_patch)) {
         context.fail(addon::Result_status::UNAVAILABLE, addon::reason::k_launcher_program_unavailable);
         return;
     }

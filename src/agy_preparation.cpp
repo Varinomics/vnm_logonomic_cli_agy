@@ -772,7 +772,7 @@ std::optional<hook_delivery_t> hook_delivery(
     if (context.cancel_requested()) {
         return std::nullopt;
     }
-    return hook_delivery_t{true, launch && version_is_at_least(launch->version, 1, 1, 11)};
+    return hook_delivery_t{true, launch && addon::version_is_at_least(launch->version, 1, 1, 11)};
 }
 
 // The installed stanza stays inert in a launch that does not enable it.
