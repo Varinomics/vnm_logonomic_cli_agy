@@ -36,11 +36,6 @@ namespace addon = logonomic::cli_addon;
 namespace fs = std::filesystem;
 namespace {
 
-constexpr int k_sqlite_read_only = 0x00000001;
-constexpr int k_sqlite_read_write = 0x00000002;
-constexpr int k_sqlite_create = 0x00000004;
-constexpr int k_sqlite_row = 100;
-constexpr int k_sqlite_done = 101;
 constexpr std::uint64_t k_max_exact_integer = 9007199254740991ull;
 constexpr std::size_t k_max_records = 100000;
 constexpr std::size_t k_max_cache_bytes = 64 * 1024 * 1024;
@@ -51,89 +46,23 @@ constexpr std::string_view k_temporal_sidecar = "usage-temporal.jsonl";
 constexpr std::string_view k_native_index_sidecar = "native-history-index.json";
 constexpr std::string_view k_step_only_prefix = "step:";
 
-using Sqlite_database = sqlite3;
-using Sqlite_statement = sqlite3_stmt;
-using Sqlite_backup = sqlite3_backup;
-
-class Sqlite_api
-{
-public:
-    using Open = decltype(&sqlite3_open_v2);
-    using Close = decltype(&sqlite3_close_v2);
-    using Prepare = decltype(&sqlite3_prepare_v2);
-    using Step = decltype(&sqlite3_step);
-    using Finalize = decltype(&sqlite3_finalize);
-    using Column_type = decltype(&sqlite3_column_type);
-    using Column_int64 = decltype(&sqlite3_column_int64);
-    using Column_text = decltype(&sqlite3_column_text);
-    using Column_blob = decltype(&sqlite3_column_blob);
-    using Column_bytes = decltype(&sqlite3_column_bytes);
-    using Busy_timeout = decltype(&sqlite3_busy_timeout);
-    using Progress_handler = decltype(&sqlite3_progress_handler);
-    using Backup_init = decltype(&sqlite3_backup_init);
-    using Backup_step = decltype(&sqlite3_backup_step);
-    using Backup_finish = decltype(&sqlite3_backup_finish);
-
-    bool available() const { return true; }
-    Open open() const { return m_open; }
-    Close close() const { return m_close; }
-    Prepare prepare() const { return m_prepare; }
-    Step step() const { return m_step; }
-    Finalize finalize() const { return m_finalize; }
-    Column_type column_type() const { return m_column_type; }
-    Column_int64 column_int64() const { return m_column_int64; }
-    Column_text column_text() const { return m_column_text; }
-    Column_blob column_blob() const { return m_column_blob; }
-    Column_bytes column_bytes() const { return m_column_bytes; }
-    Busy_timeout busy_timeout() const { return m_busy_timeout; }
-    Progress_handler progress_handler() const { return m_progress_handler; }
-    Backup_init backup_init() const { return m_backup_init; }
-    Backup_step backup_step() const { return m_backup_step; }
-    Backup_finish backup_finish() const { return m_backup_finish; }
-
-private:
-    Open m_open = &sqlite3_open_v2;
-    Close m_close = &sqlite3_close_v2;
-    Prepare m_prepare = &sqlite3_prepare_v2;
-    Step m_step = &sqlite3_step;
-    Finalize m_finalize = &sqlite3_finalize;
-    Column_type m_column_type = &sqlite3_column_type;
-    Column_int64 m_column_int64 = &sqlite3_column_int64;
-    Column_text m_column_text = &sqlite3_column_text;
-    Column_blob m_column_blob = &sqlite3_column_blob;
-    Column_bytes m_column_bytes = &sqlite3_column_bytes;
-    Busy_timeout m_busy_timeout = &sqlite3_busy_timeout;
-    Progress_handler m_progress_handler = &sqlite3_progress_handler;
-    Backup_init m_backup_init = &sqlite3_backup_init;
-    Backup_step m_backup_step = &sqlite3_backup_step;
-    Backup_finish m_backup_finish = &sqlite3_backup_finish;
-};
-
-Sqlite_api& sqlite_api()
-{
-    static Sqlite_api api;
-    return api;
-}
-
 struct Sqlite_connection
 {
-    Sqlite_api* api = nullptr;
-    Sqlite_database* database = nullptr;
+    sqlite3* database = nullptr;
 
     ~Sqlite_connection()
     {
-        if (database) (void)api->close()(database);
+        if (database) (void)sqlite3_close_v2(database);
     }
 };
 
 struct Sqlite_query
 {
-    Sqlite_api* api = nullptr;
-    Sqlite_statement* statement = nullptr;
+    sqlite3_stmt* statement = nullptr;
 
     ~Sqlite_query()
     {
-        if (statement) (void)api->finalize()(statement);
+        if (statement) (void)sqlite3_finalize(statement);
     }
 };
 
@@ -399,16 +328,15 @@ std::optional<std::vector<Native_file_state>> native_database_states(
     return states;
 }
 
-std::optional<std::uint64_t> sqlite_pragma_integer(Sqlite_api& api, Sqlite_database* database,
-                                                  const char* sql)
+std::optional<std::uint64_t> sqlite_pragma_integer(sqlite3* database, const char* sql)
 {
-    Sqlite_query query{&api};
-    if (api.prepare()(database, sql, -1, &query.statement, nullptr) != SQLITE_OK ||
-        api.step()(query.statement) != k_sqlite_row)
+    Sqlite_query query{};
+    if (sqlite3_prepare_v2(database, sql, -1, &query.statement, nullptr) != SQLITE_OK ||
+        sqlite3_step(query.statement) != SQLITE_ROW)
     {
         return std::nullopt;
     }
-    const auto value = api.column_int64()(query.statement, 0);
+    const auto value = sqlite3_column_int64(query.statement, 0);
     return value < 0 ? std::nullopt : std::optional<std::uint64_t>(static_cast<std::uint64_t>(value));
 }
 
@@ -609,11 +537,6 @@ std::optional<std::vector<addon::Usage_record>> scan_native_history(
     const std::vector<addon::Usage_record>& accepted_records = {},
     const std::vector<Native_temporal_observation>& accepted_temporal = {})
 {
-    auto& api = sqlite_api();
-    if (!api.available()) {
-        *out_error = "native_sqlite_unavailable";
-        return std::nullopt;
-    }
     std::error_code error;
     const auto root_status = fs::symlink_status(conversations, error);
     if (error == std::errc::no_such_file_or_directory) {
@@ -693,20 +616,20 @@ std::optional<std::vector<addon::Usage_record>> scan_native_history(
             continue;
         }
         Native_database_observation observation;
-        Sqlite_connection source{&api};
+        Sqlite_connection source{};
         const auto source_path = path_utf8(path);
-        if (api.open()(source_path.c_str(), &source.database, k_sqlite_read_only, nullptr) != SQLITE_OK ||
+        if (sqlite3_open_v2(source_path.c_str(), &source.database, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK ||
             !source.database)
         {
             *out_error = "native_database_unreadable";
             return std::nullopt;
         }
-        (void)api.busy_timeout()(source.database, 300);
-        api.progress_handler()(source.database, 1000, sqlite_progress,
+        (void)sqlite3_busy_timeout(source.database, 300);
+        sqlite3_progress_handler(source.database, 1000, sqlite_progress,
             const_cast<std::function<bool()>*>(&is_cancelled));
 
-        const auto page_size = sqlite_pragma_integer(api, source.database, "PRAGMA page_size");
-        const auto page_count = sqlite_pragma_integer(api, source.database, "PRAGMA page_count");
+        const auto page_size = sqlite_pragma_integer(source.database, "PRAGMA page_size");
+        const auto page_count = sqlite_pragma_integer(source.database, "PRAGMA page_count");
         if (!page_size || !page_count || *page_size == 0 ||
             *page_size > k_max_memory_snapshot_bytes ||
             *page_count > k_max_memory_snapshot_bytes / *page_size)
@@ -715,16 +638,16 @@ std::optional<std::vector<addon::Usage_record>> scan_native_history(
             return std::nullopt;
         }
 
-        Sqlite_connection snapshot{&api};
-        if (api.open()(":memory:", &snapshot.database, k_sqlite_read_write | k_sqlite_create, nullptr) != SQLITE_OK ||
+        Sqlite_connection snapshot{};
+        if (sqlite3_open_v2(":memory:", &snapshot.database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) != SQLITE_OK ||
             !snapshot.database)
         {
             *out_error = "native_database_memory_snapshot_failed";
             return std::nullopt;
         }
-        api.progress_handler()(snapshot.database, 1000, sqlite_progress,
+        sqlite3_progress_handler(snapshot.database, 1000, sqlite_progress,
             const_cast<std::function<bool()>*>(&is_cancelled));
-        Sqlite_backup* backup = api.backup_init()(snapshot.database, "main", source.database, "main");
+        sqlite3_backup* backup = sqlite3_backup_init(snapshot.database, "main", source.database, "main");
         if (!backup) {
             *out_error = "native_database_memory_snapshot_failed";
             return std::nullopt;
@@ -732,44 +655,44 @@ std::optional<std::vector<addon::Usage_record>> scan_native_history(
         int backup_result = SQLITE_OK;
         while (backup_result == SQLITE_OK) {
             if (cancelled(is_cancelled)) {
-                (void)api.backup_finish()(backup);
+                (void)sqlite3_backup_finish(backup);
                 *out_error = "cancelled";
                 return std::nullopt;
             }
-            backup_result = api.backup_step()(backup, 128);
+            backup_result = sqlite3_backup_step(backup, 128);
             const int observed_pages = sqlite3_backup_pagecount(backup);
             if (observed_pages < 0 || static_cast<std::uint64_t>(observed_pages) >
                     k_max_memory_snapshot_bytes / *page_size)
             {
-                (void)api.backup_finish()(backup);
+                (void)sqlite3_backup_finish(backup);
                 *out_error = "native_history_memory_snapshot_limit_exceeded";
                 return std::nullopt;
             }
             if (backup_result == SQLITE_BUSY || backup_result == SQLITE_LOCKED) break;
         }
-        const int finish_result = api.backup_finish()(backup);
+        const int finish_result = sqlite3_backup_finish(backup);
         if (backup_result != SQLITE_DONE || finish_result != SQLITE_OK) {
             *out_error = cancelled(is_cancelled) ? "cancelled" : "native_database_memory_snapshot_failed";
             return std::nullopt;
         }
 
-        Sqlite_query trajectory{&api};
+        Sqlite_query trajectory{};
         constexpr char k_trajectory_sql[] =
             "SELECT DISTINCT cascade_id FROM trajectory_meta WHERE cascade_id IS NOT NULL AND cascade_id != ''";
-        if (api.prepare()(snapshot.database, k_trajectory_sql, -1, &trajectory.statement, nullptr) != 0) {
+        if (sqlite3_prepare_v2(snapshot.database, k_trajectory_sql, -1, &trajectory.statement, nullptr) != 0) {
             *out_error = "native_database_schema_unsupported";
             return std::nullopt;
         }
         std::optional<std::string> cascade_id;
         for (;;) {
-            const int result = api.step()(trajectory.statement);
-            if (result == k_sqlite_done) break;
-            if (result != k_sqlite_row) {
+            const int result = sqlite3_step(trajectory.statement);
+            if (result == SQLITE_DONE) break;
+            if (result != SQLITE_ROW) {
                 *out_error = cancelled(is_cancelled) ? "cancelled" : "native_database_unreadable";
                 return std::nullopt;
             }
-            const auto* value = api.column_text()(trajectory.statement, 0);
-            const int size = api.column_bytes()(trajectory.statement, 0);
+            const auto* value = sqlite3_column_text(trajectory.statement, 0);
+            const int size = sqlite3_column_bytes(trajectory.statement, 0);
             if (!value || size <= 0 || size > 128) {
                 *out_error = "native_database_identity_invalid";
                 return std::nullopt;
@@ -781,13 +704,13 @@ std::optional<std::vector<addon::Usage_record>> scan_native_history(
             }
             cascade_id = std::move(observed);
         }
-        (void)api.finalize()(trajectory.statement);
+        (void)sqlite3_finalize(trajectory.statement);
         trajectory.statement = nullptr;
         const auto cascade = cascade_id.value_or(path_utf8(path.stem()));
 
-        Sqlite_query steps{&api};
+        Sqlite_query steps{};
         constexpr char k_steps_sql[] = "SELECT idx, metadata FROM steps ORDER BY idx";
-        if (api.prepare()(snapshot.database, k_steps_sql, -1, &steps.statement, nullptr) != 0) {
+        if (sqlite3_prepare_v2(snapshot.database, k_steps_sql, -1, &steps.statement, nullptr) != 0) {
             *out_error = "native_database_schema_unsupported";
             return std::nullopt;
         }
@@ -797,16 +720,16 @@ std::optional<std::vector<addon::Usage_record>> scan_native_history(
                 *out_error = "cancelled";
                 return std::nullopt;
             }
-            const int result = api.step()(steps.statement);
-            if (result == k_sqlite_done) break;
-            if (result != k_sqlite_row) {
+            const int result = sqlite3_step(steps.statement);
+            if (result == SQLITE_DONE) break;
+            if (result != SQLITE_ROW) {
                 *out_error = cancelled(is_cancelled) ? "cancelled" : "native_database_unreadable";
                 return std::nullopt;
             }
-            const auto step_index_value = api.column_int64()(steps.statement, 0);
-            if (step_index_value < 0 || api.column_type()(steps.statement, 1) == 5) continue;
-            const auto* blob = api.column_blob()(steps.statement, 1);
-            const int size = api.column_bytes()(steps.statement, 1);
+            const auto step_index_value = sqlite3_column_int64(steps.statement, 0);
+            if (step_index_value < 0 || sqlite3_column_type(steps.statement, 1) == 5) continue;
+            const auto* blob = sqlite3_column_blob(steps.statement, 1);
+            const int size = sqlite3_column_bytes(steps.statement, 1);
             if (!blob || size < 0 || size > 4 * 1024 * 1024) {
                 *out_error = "native_usage_metadata_invalid";
                 return std::nullopt;
@@ -817,7 +740,7 @@ std::optional<std::vector<addon::Usage_record>> scan_native_history(
                 static_cast<std::uint64_t>(step_index_value));
             if (decoded.status == Native_usage_decode_status::INVALID ||
                 (decoded.record && decoded.record->record_id.starts_with(k_step_only_prefix) &&
-                    (!cascade_id || api.column_type()(steps.statement, 0) != SQLITE_INTEGER))) {
+                    (!cascade_id || sqlite3_column_type(steps.statement, 0) != SQLITE_INTEGER))) {
                 *out_error = "native_usage_metadata_invalid";
                 return std::nullopt;
             }
