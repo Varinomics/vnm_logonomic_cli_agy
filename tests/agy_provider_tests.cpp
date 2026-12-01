@@ -232,9 +232,9 @@ void launcher_contract()
         "export requires an exact command word");
     require(agy::parse_version_output("Antigravity 1.1.11\n", "") == "1.1.11", "labelled native version");
     require(agy::parse_version_output("1.1.11\n", "agy 1.1.12\n").empty(), "conflicting version streams");
-    require(!agy::version_is_at_least("1.1.10", 1, 1, 11), "lower than observed hook contract");
-    require(!agy::version_is_at_least("1.1.11-rc.1", 1, 1, 11), "prerelease is below stable minimum");
-    require(agy::version_is_at_least("3.2.0", 1, 1, 11), "future native version has no upper allowlist");
+    require(!addon::version_is_at_least("1.1.10", 1, 1, 11), "lower than observed hook contract");
+    require(!addon::version_is_at_least("1.1.11-rc.1", 1, 1, 11), "prerelease is below stable minimum");
+    require(addon::version_is_at_least("3.2.0", 1, 1, 11), "future native version has no upper allowlist");
 }
 
 #ifdef _WIN32

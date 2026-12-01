@@ -30,7 +30,6 @@ std::optional<Launcher_command> recognize_launcher(std::string_view script, std:
 std::optional<Launcher_command> recognize_launcher(const std::vector<std::string>& argv);
 std::optional<logonomic::cli_addon::Launcher_candidate> discover_launcher(
     const logonomic::cli_addon::Discover_request& request);
-bool version_is_at_least(std::string_view version, int major, int minor, int patch);
 std::string parse_version_output(std::string_view output, std::string_view errors);
 std::optional<std::string> resolve_native_launcher(
     const Launcher_command& command,
