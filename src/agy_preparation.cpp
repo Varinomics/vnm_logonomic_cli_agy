@@ -529,7 +529,8 @@ std::optional<std::string> wrap_status_line(
     const std::optional<std::string>& original, std::string_view command)
 {
     std::string wrapped = original && Configuration_parser(*original).parse() ? *original : "{}";
-    if (!replace_member(wrapped, "command", addon::serialize_json(addon::Json_value(std::string(command)))) ||
+    if (!replace_member(wrapped, "type", "\"command\"") ||
+        !replace_member(wrapped, "command", addon::serialize_json(addon::Json_value(std::string(command)))) ||
         ((!original || !status_line_has_command(*original)) && !replace_member(wrapped, "stack_with_default", "true")))
     {
         return std::nullopt;
@@ -583,6 +584,14 @@ std::optional<std::string> transform_status_line(
         version && version->is_integer() && version->as_integer() == 1 &&
         previous && (previous->is_string() || previous->is_null()) && command && command->is_string();
     if (recognized && installed_command == command->as_string()) {
+        // The relay owns its command type. Restore an empty serialized default
+        // only when the installed command still matches our retained relay.
+        const auto installed_type = original ? member(*original, "type") : std::nullopt;
+        if (installed_type && installed_type->is_string() && installed_type->as_string().empty() &&
+            managed_status_line(installed_command) && !replace_member(*original, "type", "\"command\""))
+        {
+            return fail("invalid_status_line_configuration");
+        }
         const auto saved = previous->is_string() ? std::optional(previous->as_string()) : std::nullopt;
         const auto expected = wrap_status_line(saved, command->as_string());
         if (original == expected) {

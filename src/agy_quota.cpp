@@ -1,6 +1,7 @@
 #include "agy_quota.h"
 #include "agy_launcher.h"
 
+#include <logonomic_cli_addon/capability_ids.h>
 #include <logonomic_cli_addon/session_contracts.h>
 
 #include <algorithm>
@@ -95,19 +96,8 @@ std::optional<std::uint64_t> reset_time(std::string_view value)
     return count >= 0 ? std::optional(static_cast<std::uint64_t>(count)) : std::nullopt;
 }
 
-std::optional<addon::Quota_window> group_window(const addon::Json_value& group)
+std::optional<addon::Quota_window> bucket_window(const addon::Json_value& bucket, const std::string& name)
 {
-    auto name = text(group, "name");
-    const auto start = name.find_first_not_of(" \t\r\n");
-    if (start == std::string::npos) {
-        return std::nullopt;
-    }
-    name = name.substr(start, name.find_last_not_of(" \t\r\n") - start + 1);
-    const auto* buckets = group.find("buckets");
-    if (!buckets || !buckets->is_array() || buckets->as_array().size() != 1) {
-        return std::nullopt;
-    }
-    const auto& bucket = buckets->as_array().front();
     const auto* remaining = bucket.find("remaining_fraction");
     if (!remaining || !remaining->is_number() || !std::isfinite(remaining->as_number()) ||
         remaining->as_number() < 0 || remaining->as_number() > 1)
@@ -116,7 +106,7 @@ std::optional<addon::Quota_window> group_window(const addon::Json_value& group)
     }
     addon::Quota_window result;
     result.used_percent = (1.0 - remaining->as_number()) * 100.0;
-    result.label        = std::move(name);
+    result.label        = name;
     result.resets_at_ms  = reset_time(text(bucket, "reset_time"));
     if (text(bucket, "window") == "weekly") {
         result.window_minutes = 7 * 24 * 60;
@@ -171,7 +161,7 @@ void inspect(addon::Invocation_context& context)
     result.complete       = request->inspection.final || request->inspection.timed_out;
     result.protocol_state = request->inspection.protocol_state;
     if (!result.complete) {
-        context.succeed(addon::encode_quota_inspect_result(result, 2));
+        context.succeed(addon::encode_quota_inspect_result(result, addon::k_quota_collection_version));
         return;
     }
     addon::Observation_scope scope;
@@ -197,7 +187,8 @@ void inspect(addon::Invocation_context& context)
         }
         result = addon::make_quota_failure(reason, scope, diagnostic);
     }
-    context.succeed(addon::encode_quota_inspect_result(result, 2, request->report_quota_failure));
+    context.succeed(addon::encode_quota_inspect_result(
+        result, addon::k_quota_collection_version, request->report_quota_failure));
 }
 
 } // namespace
@@ -216,23 +207,38 @@ std::optional<addon::Quota_observation> parse_quota(
     }
     const auto* data   = command->find("data");
     const auto* groups = data ? data->find("groups") : nullptr;
-    if (!groups || !groups->is_array() || groups->as_array().size() != 2) {
+    if (!groups || !groups->is_array()) {
         return std::nullopt;
     }
     addon::Quota_observation result;
-    result.scope     = scope;
-    result.state     = addon::Quota_status::READY;
-    result.primary   = group_window(groups->as_array()[0]);
-    result.secondary = group_window(groups->as_array()[1]);
-    if (!result.primary || !result.secondary) {
-        return std::nullopt;
+    result.scope = scope;
+    result.state = addon::Quota_status::READY;
+    result.windows.emplace();
+    for (const auto& group : groups->as_array()) {
+        auto name = text(group, "name");
+        const auto start = name.find_first_not_of(" \t\r\n");
+        const auto* buckets = group.find("buckets");
+        if (start == std::string::npos || !buckets || !buckets->is_array()) {
+            return std::nullopt;
+        }
+        name = name.substr(start, name.find_last_not_of(" \t\r\n") - start + 1);
+        for (const auto& bucket : buckets->as_array()) {
+            auto window = bucket_window(bucket, name);
+            if (!window) {
+                return std::nullopt;
+            }
+            result.windows->push_back(std::move(*window));
+        }
     }
     // Validate normalized labels and metadata before publishing a ready result.
     addon::Quota_inspect_result inspection;
     inspection.complete    = true;
     inspection.observation = result;
     addon::Contract_failure contract_failure;
-    if (!addon::decode_quota_inspect_result(addon::encode_quota_inspect_result(inspection), true, &contract_failure)) {
+    if (!addon::decode_quota_inspect_result(
+            addon::encode_quota_inspect_result(inspection, addon::k_quota_collection_version),
+            true, &contract_failure, addon::k_quota_collection_version))
+    {
         return std::nullopt;
     }
     return result;

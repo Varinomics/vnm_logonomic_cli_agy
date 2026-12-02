@@ -262,30 +262,80 @@ addon::Json_value quota_payload()
     ]}}})");
 }
 
-void quota_contract(const char* executable)
+void quota_contract(const char* executable, const fs::path& package)
 {
     addon::Observation_scope scope;
     scope.observed_at_ms = 1789381800000;
     auto value = quota_payload();
     const auto parsed = agy::parse_quota(addon::serialize_json(value), scope);
-    require(parsed && parsed->primary && parsed->secondary, "two named model allowance groups");
-    require(std::abs(parsed->primary->used_percent - 75.0) < 0.0001, "remaining fraction becomes used percent");
-    require(parsed->secondary->used_percent == 0, "zero usage remains an observed zero");
-    require(parsed->primary->window_minutes == 10080, "weekly allowance duration");
-    require(parsed->primary->resets_at_ms == parsed->secondary->resets_at_ms, "offset reset time normalized to UTC");
-    require(parsed->primary->label == "Claude models", "vendor model family label preserved");
+    require(parsed && parsed->windows && parsed->windows->size() == 2, "two named model allowance groups");
+    const auto& windows = *parsed->windows;
+    require(windows[0].used_percent == 75.0, "one quarter remaining means three quarters used");
+    require(windows[1].used_percent == 0, "zero usage remains an observed zero");
+    require(windows[0].window_minutes == 10080, "seven days is 10080 minutes");
+    require(windows[0].resets_at_ms == windows[1].resets_at_ms, "offset reset time normalized to UTC");
+    require(windows[0].label == "Claude models", "vendor model family label preserved");
     auto* groups = value.find("command")->find("data")->find("groups");
     groups->as_array().push_back(groups->as_array().front());
-    require(!agy::parse_quota(addon::serialize_json(value), scope), "extra group is not silently discarded");
+    const auto additional = agy::parse_quota(addon::serialize_json(value), scope);
+    require(additional && additional->windows && additional->windows->size() == 3 &&
+        additional->windows->back().used_percent == 75.0 && additional->windows->back().label == "Claude models",
+        "every returned allowance survives, including repeated display labels");
+    groups->as_array().resize(1);
+    const auto single = agy::parse_quota(addon::serialize_json(value), scope);
+    require(single && single->windows && single->windows->size() == 1 &&
+        single->windows->front().used_percent == 75.0 && single->scope.observed_at_ms == scope.observed_at_ms,
+        "one named numeric allowance is a complete scoped observation");
+    const auto single_payload = value;
+    auto* buckets = groups->as_array().front().find("buckets");
+    buckets->as_array().push_back(json(R"({"remaining_fraction":0,"reset_time":"not a date"})"));
+    const auto multiple_buckets = agy::parse_quota(addon::serialize_json(value), scope);
+    require(multiple_buckets && multiple_buckets->windows && multiple_buckets->windows->size() == 2 &&
+        multiple_buckets->windows->at(0).used_percent == 75.0 &&
+        multiple_buckets->windows->at(1).used_percent == 100.0 &&
+        !multiple_buckets->windows->at(1).resets_at_ms && !multiple_buckets->windows->at(1).window_minutes,
+        "a group can contain distinct allowances; absent or invalid optional metadata is not invented");
+    const auto multiple_payload = value;
+    buckets->as_array().clear();
+    const auto empty_buckets = agy::parse_quota(addon::serialize_json(value), scope);
+    require(empty_buckets && empty_buckets->windows && empty_buckets->windows->empty(),
+        "an explicit successful empty bucket collection contains no percentage windows");
+    groups->as_array().clear();
+    const auto empty_groups = agy::parse_quota(addon::serialize_json(value), scope);
+    require(empty_groups && empty_groups->windows && empty_groups->windows->empty(),
+        "an explicit successful empty group collection clears prior allowances");
+    const auto empty_payload = value;
+    for (const auto* invalid : {R"({"name":"Gemini models"})", R"({"name":"Gemini models","buckets":null})",
+        R"({"buckets":[{"remaining_fraction":0.5}]})", R"({"name":" ","buckets":[]})",
+        R"({"name":"Gemini models","buckets":[{}]})",
+        R"({"name":"Gemini models","buckets":[{"remaining_fraction":null}]})",
+        R"({"name":"Gemini models","buckets":[{"remaining_fraction":false}]})",
+        R"({"name":"Gemini models","buckets":[{"remaining_fraction":-0.01}]})",
+        R"({"name":"Gemini models","buckets":[{"remaining_fraction":1.01}]})"})
+    {
+        value = single_payload;
+        value.find("command")->find("data")->find("groups")->as_array().push_back(json(invalid));
+        require(!agy::parse_quota(addon::serialize_json(value), scope),
+            "a malformed allowance fails the observation instead of publishing a partial success");
+    }
     value = quota_payload();
     auto& first = value.find("command")->find("data")->find("groups")->as_array().front();
     auto& bucket = first.find("buckets")->as_array().front();
     bucket.set("window", addon::Json_value("unobserved-window"));
     const auto unknown_window = agy::parse_quota(addon::serialize_json(value), scope);
-    require(unknown_window && !unknown_window->primary->window_minutes, "unknown window duration is not guessed");
+    require(unknown_window && !unknown_window->windows->front().window_minutes,
+        "unknown window duration is not guessed");
     bucket.set("remaining_fraction", addon::Json_value("0.25"));
     require(!agy::parse_quota(addon::serialize_json(value), scope), "numeric strings are not quota numbers");
     require(!agy::parse_quota("{\"status\":\"ERROR\"}", scope), "vendor failure never reports quota ready");
+    require(!agy::parse_quota(R"({"status":"SUCCESS","command":{"name":"usage","data":{}}})", scope),
+        "missing allowances are not a successful empty collection");
+    require(!agy::parse_quota(
+        R"({"status":"SUCCESS","command":{"name":"usage","data":{"groups":{}}}})", scope),
+        "allowance groups must be a collection");
+    require(!agy::parse_quota(
+        R"({"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini models","buckets":[{"remaining_fraction":1E9999}]}]}}})",
+        scope), "non-finite allowance values never become ready percentages");
 
     Workspace workspace;
 #ifdef _WIN32
@@ -362,40 +412,47 @@ void quota_contract(const char* executable)
     inspection.inspection.protocol_state = "await_exit";
     Invocation waiting("inspect", addon::encode_probe_inspect_request(inspection, 2));
     agy::handle_quota(waiting);
-    const auto incomplete = addon::decode_quota_inspect_result(waiting.result(), false, &failure, 2);
+    const auto incomplete = addon::decode_quota_inspect_result(
+        waiting.result(), false, &failure, addon::k_quota_collection_version);
     require(incomplete && !incomplete->complete && !incomplete->observation, "quota waits for CLI exit");
     inspection.inspection.final = true;
     inspection.inspection.stdout_bytes = addon::serialize_json(quota_payload());
     Invocation completed("inspect", addon::encode_probe_inspect_request(inspection, 2));
     agy::handle_quota(completed);
-    const auto ready = addon::decode_quota_inspect_result(completed.result(), true, &failure, 2);
+    const auto ready = addon::decode_quota_inspect_result(
+        completed.result(), true, &failure, addon::k_quota_collection_version);
     require(ready && ready->observation && ready->observation->state == addon::Quota_status::READY &&
-        ready->observation->primary && ready->observation->primary->used_percent == 75.0,
+        ready->observation->windows && ready->observation->windows->size() == 2 &&
+        ready->observation->windows->front().used_percent == 75.0,
         "successful quota output remains available to the host");
     inspection.inspection.stdout_bytes = "{malformed quota";
     Invocation unexplained("inspect", addon::encode_probe_inspect_request(inspection, 2));
     agy::handle_quota(unexplained);
-    const auto neutral = addon::decode_quota_inspect_result(unexplained.result(), true, &failure, 2);
+    const auto neutral = addon::decode_quota_inspect_result(
+        unexplained.result(), true, &failure, addon::k_quota_collection_version);
     require(neutral && neutral->observation && neutral->observation->state == addon::Quota_status::FAILED &&
         !neutral->failure_reason, "a host that did not ask for the cause receives a neutral failure");
     inspection.report_quota_failure = true;
     Invocation malformed("inspect", addon::encode_probe_inspect_request(inspection, 2));
     agy::handle_quota(malformed);
-    const auto invalid = addon::decode_quota_inspect_result(malformed.result(), true, &failure, 2);
+    const auto invalid = addon::decode_quota_inspect_result(
+        malformed.result(), true, &failure, addon::k_quota_collection_version);
     require(invalid && invalid->failure_reason && *invalid->failure_reason != "authentication_required",
         "malformed quota reaches the host with a non-authentication failure reason");
     inspection.inspection.stdout_bytes = addon::serialize_json(quota_payload());
     inspection.inspection.timed_out = true;
     Invocation timeout("inspect", addon::encode_probe_inspect_request(inspection, 2));
     agy::handle_quota(timeout);
-    const auto timed_out = addon::decode_quota_inspect_result(timeout.result(), true, &failure, 2);
+    const auto timed_out = addon::decode_quota_inspect_result(
+        timeout.result(), true, &failure, addon::k_quota_collection_version);
     require(timed_out && timed_out->failure_reason && timed_out->failure_reason != invalid->failure_reason,
         "a timed-out process is distinguished from malformed quota");
     inspection.inspection.timed_out = false;
     inspection.inspection.exit_code = 7;
     Invocation exited("inspect", addon::encode_probe_inspect_request(inspection, 2));
     agy::handle_quota(exited);
-    const auto failed_process = addon::decode_quota_inspect_result(exited.result(), true, &failure, 2);
+    const auto failed_process = addon::decode_quota_inspect_result(
+        exited.result(), true, &failure, addon::k_quota_collection_version);
     require(failed_process && failed_process->failure_reason &&
         failed_process->failure_reason != invalid->failure_reason &&
         failed_process->failure_reason != timed_out->failure_reason && failed_process->diagnostic &&
@@ -405,6 +462,34 @@ void quota_contract(const char* executable)
     Invocation cancelled("prepare", addon::encode_probe_prepare_request(request, 2), true);
     agy::handle_quota(cancelled);
     require(cancelled.status() == addon::Result_status::CANCELLED, "cancelled quota preparation launches nothing");
+
+    addon::Simulator_options options;
+    options.package_directory = package;
+    addon::Host_simulator adapter(std::move(options), nullptr);
+    require(adapter.start(&failure), "the packaged quota adapter completes the SDK handshake");
+    const addon::Capability_pair capability{addon::k_quota_capability_id, addon::k_quota_collection_version};
+    const auto live = adapter.live_capabilities();
+    require(std::find(live.begin(), live.end(), capability) != live.end(),
+        "the sidecar and adapter both advertise the collection quota contract");
+    inspection.inspection.timed_out = false;
+    inspection.inspection.exit_code = 0;
+    const std::pair<addon::Json_value, std::size_t> replies[] = {
+        {single_payload, 1}, {multiple_payload, 2}, {quota_payload(), 2}, {empty_payload, 0},
+    };
+    for (const auto& [payload, count] : replies) {
+        inspection.inspection.stdout_bytes = addon::serialize_json(payload);
+        const auto id = adapter.invoke(capability, "inspect", addon::encode_probe_inspect_request(inspection, 2), 5000);
+        const auto outcome = adapter.wait_outcome(id, 6000);
+        require(outcome && outcome->status == addon::Host_status::SUCCESS,
+            "the packaged adapter dispatches a complete quota inspection");
+        const auto observed = addon::decode_quota_inspect_result(
+            outcome->payload, true, &failure, addon::k_quota_collection_version);
+        require(observed && observed->observation && observed->observation->windows &&
+            observed->observation->windows->size() == count && !observed->failure_reason,
+            "the actual adapter process preserves every returned quota window");
+    }
+    int exit_code = -1;
+    require(adapter.shutdown(1000, &exit_code) && exit_code == 0, "quota adapter shuts down cleanly");
 }
 
 void launch_environment_contract()
@@ -2094,6 +2179,7 @@ void status_line_transform_contract()
         const auto missing = json(empty);
         const auto* status = missing.find("statusLine");
         require(status && status->find("command")->as_string() == agy::status_line_command(windows, "") &&
+            status->find("type") && status->find("type")->as_string() == "command" &&
             status->find("stack_with_default")->as_boolean() && !status->find("padding"),
             "an observer with no user command retains the built-in status line");
         require(missing.find("logonomic-statusline-relay")->find("original")->is_null(),
@@ -2110,6 +2196,28 @@ void status_line_transform_contract()
             !default_original.find("enabled")->as_boolean() &&
             transform(true, default_repaired) == default_repaired,
             "display edits and native disable survive repair when no custom command existed");
+
+        // An installed command belongs to the relay only while its retained
+        // original and exact command still agree. Repair that ownership case
+        // after a settings save, preserving native display edits and disable.
+        for (const auto* custom : {"", "printf 'retained status'"}) {
+            const auto prior = addon::serialize_json(addon::Json_value(custom));
+            auto serialized = json(transform(true, "{\"statusLine\":{\"command\":" + prior + "}}"));
+            const auto command = serialized.find("statusLine")->find("command")->as_string();
+            serialized.find("statusLine")->set("type", addon::Json_value(""));
+            serialized.find("statusLine")->set("enabled", addon::Json_value(false));
+            serialized.find("statusLine")->set("padding", addon::Json_value(7));
+            const auto repaired_bytes = transform(true, addon::serialize_json(serialized));
+            const auto repaired = json(repaired_bytes);
+            const auto retained = json(repaired.find("logonomic-statusline-relay")->find("original")->as_string());
+            require(repaired.find("statusLine")->find("type")->as_string() == "command" &&
+                repaired.find("statusLine")->find("command")->as_string() == command &&
+                !repaired.find("statusLine")->find("enabled")->as_boolean() &&
+                repaired.find("statusLine")->find("padding")->as_integer() == 7 &&
+                retained.find("command")->as_string() == custom,
+                "the owned empty type repairs without nesting or losing the user's command or display edits");
+            require(transform(true, repaired_bytes) == repaired_bytes, "repair is a byte-stable one-time change");
+        }
 
         for (const std::string original : {
             "false", "null", "{\"enabled\":false,\"command\":\"exit 37\",\"padding\":4}"})
@@ -2172,6 +2280,7 @@ void status_line_transform_contract()
             reason == "invalid_status_line_relay", "a wrapper without its original is never wrapped recursively");
         for (const auto* invalid : {"[]", "{\"statusLine\":{\"command\":12}}", "{\"statusLine\":{\"command\":1E9999}}",
             "{\"statusLine\":{\"enabled\":\"false\"}}", "{\"statusLine\":{\"type\":\"other\"}}",
+            "{\"statusLine\":{\"type\":\"\",\"command\":\"user command\"}}",
             "{\"statusLine\":{},\"statusLine\":{}}", "{\"statusLine\":{\"command\":\"a\\u0000b\"}}"})
         {
             require(!agy::transform_status_line(true, invalid, windows, reason) &&
@@ -3227,7 +3336,7 @@ int run_tests(int argc, char** argv)
     }
     launcher_approval_contract();
     launcher_contract();
-    quota_contract(argv[0]);
+    quota_contract(argv[0], addon::path_from_utf8(argv[1]));
     launch_environment_contract();
     initial_prompt_contract(argv[0]);
     resume_contract(argv[0]);
