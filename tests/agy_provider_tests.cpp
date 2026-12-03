@@ -2185,6 +2185,29 @@ void status_line_transform_contract()
         require(missing.find("logonomic-statusline-relay")->find("original")->is_null(),
             "an absent original is retained explicitly");
         require(transform(true, empty) == empty, "repeated installation never nests the observer");
+
+        for (const auto* source : {"{}", R"({"statusLine":false})", R"({"statusLine":null})",
+            R"({"statusLine":{"command":"e\u0063ho status", "padding": 2}})"})
+        {
+            auto installed = json(transform(true, source));
+            const auto retained = *installed.find("logonomic-statusline-relay")->find("original");
+            auto& status_line = *installed.find("statusLine");
+            // The shipped wrapper omitted the default type. A native settings
+            // save can also reorder its members and write an explicit empty type.
+            status_line.erase("type");
+            for (const bool native_save : {false, true}) {
+                if (native_save) {
+                    status_line.set("type", addon::Json_value(""));
+                }
+                const auto prior = native_save ? addon::serialize_json_canonical(installed) : addon::serialize_json(installed);
+                const auto upgraded = transform(true, prior);
+                const auto settings = json(upgraded);
+                require(*settings.find("logonomic-statusline-relay")->find("original") == retained &&
+                    settings.find("statusLine")->find("type")->as_string() == "command" &&
+                    transform(true, upgraded) == upgraded,
+                    "repairing a shipped wrapper preserves its exact retained original");
+            }
+        }
         auto edited_default = missing;
         edited_default.find("statusLine")->set("padding", addon::Json_value(3));
         edited_default.find("statusLine")->set("enabled", addon::Json_value(false));

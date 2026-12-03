@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -280,13 +281,15 @@ public:
         m_member(member)
     {}
 
-    std::optional<hook_layout_t> parse()
+    using Members = std::map<std::string, std::string_view>;
+
+    std::optional<hook_layout_t> parse(Members* members = nullptr)
     {
         if (!addon::is_valid_utf8(m_content)) {
             return std::nullopt;
         }
         skip_whitespace();
-        if (!consume('{') || !object(1, true)) {
+        if (!consume('{') || !object(1, true, members)) {
             return std::nullopt;
         }
         skip_whitespace();
@@ -397,7 +400,7 @@ private:
         return true;
     }
 
-    bool object(std::size_t depth, bool root)
+    bool object(std::size_t depth, bool root, Members* members = nullptr)
     {
         if (depth > addon::limits::k_max_json_depth) {
             return false;
@@ -428,6 +431,9 @@ private:
             }
             if (root) {
                 m_layout.root_member_count = names.size();
+                if (members) {
+                    members->emplace(*name, m_content.substr(begin, m_offset - begin));
+                }
                 if (*name == m_member) {
                     m_layout.has_owned_member = true;
                     m_layout.value_begin = begin;
@@ -525,6 +531,22 @@ bool status_line_has_command(std::string_view content)
     return command && command->is_string() && !command->as_string().empty();
 }
 
+bool same_status_line_options(std::string_view installed, std::string_view expected)
+{
+    Configuration_parser::Members left;
+    Configuration_parser::Members right;
+    if (!Configuration_parser(installed).parse(&left) || !Configuration_parser(expected).parse(&right)) {
+        return false;
+    }
+    // The caller has matched the decoded relay command and its supported type.
+    // Compare option tokens without converting arbitrary native numbers to doubles.
+    for (auto* fields : {&left, &right}) {
+        fields->erase("command");
+        fields->erase("type");
+    }
+    return left == right;
+}
+
 std::optional<std::string> wrap_status_line(
     const std::optional<std::string>& original, std::string_view command)
 {
@@ -586,15 +608,19 @@ std::optional<std::string> transform_status_line(
     if (recognized && installed_command == command->as_string()) {
         // The relay owns its command type. Restore an empty serialized default
         // only when the installed command still matches our retained relay.
-        const auto installed_type = original ? member(*original, "type") : std::nullopt;
-        if (installed_type && installed_type->is_string() && installed_type->as_string().empty() &&
-            managed_status_line(installed_command) && !replace_member(*original, "type", "\"command\""))
+        const auto type_bytes = original ? member_bytes(*original, "type") : std::nullopt;
+        const auto installed_type = type_bytes ? addon::parse_json(*type_bytes, {}, nullptr) : std::nullopt;
+        const bool relay_type = managed_status_line(installed_command) &&
+            (!type_bytes || (installed_type && installed_type->is_string() &&
+                (installed_type->as_string().empty() || installed_type->as_string() == "command")));
+        if (relay_type && installed_type && installed_type->as_string().empty() &&
+            !replace_member(*original, "type", "\"command\""))
         {
             return fail("invalid_status_line_configuration");
         }
         const auto saved = previous->is_string() ? std::optional(previous->as_string()) : std::nullopt;
         const auto expected = wrap_status_line(saved, command->as_string());
-        if (original == expected) {
+        if (original == expected || (relay_type && expected && same_status_line_options(*original, *expected))) {
             original = saved;
         }
         else {
