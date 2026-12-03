@@ -84,7 +84,9 @@ options. With no custom command, the built-in status line remains visible.
 An explicit `statusLine.enabled: false` stays disabled, so native permission
 observation is unavailable until the user enables it. Original settings are
 retained in `logonomic-statusline-relay` to prevent nested wrappers during
-repair; replacing the custom command adopts the user's replacement. A command
+repair; replacing the custom command adopts the user's replacement. The managed
+wrapper writes its `type` explicitly and repairs an empty type on a matching
+retained wrapper without changing the user's command or display options. A command
 whose wrapper would exceed the platform command-length limit is refused. On
 Windows, the wrapper reads the retained command from that settings file so its
 length does not grow with the user's command. The retained settings also keep
@@ -102,10 +104,11 @@ tool proposals do not establish that a user is waiting to answer and are not
 reported as pending permission.
 
 Quota runs `agy -p /usage --output-format json` with stdin closed, under host
-process custody. It requires exactly two named model-family allowance groups
-with one numeric bucket each. Weekly durations and valid reset dates are
-normalized; unrecognized durations are omitted. Timeouts and malformed responses
-cannot publish ready quota.
+process custody. It reports every returned named model-family allowance group's
+numeric percentage buckets in provider order through `quota@3`, including a
+successful empty collection when no windows are returned. Weekly durations and
+valid reset dates are normalized; unrecognized durations are omitted. Timeouts
+and malformed responses cannot publish ready quota.
 
 On Windows, provider-managed launches and version probes set Antigravity's documented
 [`AGY_CLI_DISABLE_AUTO_UPDATE=true`](https://www.agy.dev/docs/cli/troubleshooting/#resolve-self-updater-locks-and-failures)
