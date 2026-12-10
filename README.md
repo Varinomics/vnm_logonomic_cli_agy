@@ -15,6 +15,10 @@ Lifecycle evidence requires a verified native executable reporting at least
 Antigravity 1.1.11. Newer versions are admitted without an upper allowlist;
 individual hook records must satisfy their observed contract.
 
+The package does not advertise live session chat. See the
+[native chat boundary](docs/session_chat.md) for the available interfaces and
+the required attachment contract.
+
 ## Hook configuration
 
 Antigravity reads `~/.gemini/config/hooks.json` globally. For recognized launches
