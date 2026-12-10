@@ -88,7 +88,10 @@ def main():
         exits = [value for value in values if value.get("event") == "exit"]
         assert len(exits) == 1, exits
         if options.lifecycle == "normal_quit":
-            assert any(value.get("event") == "stdin_closed" for value in values), values
+            # Ordinary terminal custody may signal its tree before stdin reaches EOF.
+            assert any(value.get("event") == "stdin_closed" for value in values) or (
+                exits[0].get("code") == 143 and
+                {"event": "signal", "signal": "SIGTERM"} in values), values
         return {**owner.assert_stopped(), "native_exit": exits[0],
                 "native_signals": [value for value in values if value.get("event") == "signal"]}
 
