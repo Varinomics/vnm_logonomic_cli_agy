@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -18,6 +18,13 @@ async function peer()
 {
     const journal = process.argv[3];
     const log = value => appendFileSync(journal, `${JSON.stringify(value)}\n`);
+    const host_path = process.env.AGY_CHAT_HOST_CONFIGURATION;
+    const host = host_path ? JSON.parse(readFileSync(host_path, "utf8")) : undefined;
+    if (host) {
+        log({ event: "started", pid: process.pid, native_session_id: "native-acp-session" });
+        process.once("SIGTERM", () => { log({ event: "signal", signal: "SIGTERM" }); process.exit(143); });
+        process.once("exit", code => log({ event: "exit", code }));
+    }
     const send = value => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...value })}\n`);
     const update = value => send({ method: "session/update", params: { sessionId: "native-acp-session", update: value } });
     let turns = 0;
@@ -56,11 +63,14 @@ async function peer()
                 update({ sessionUpdate: "agent_message_chunk", messageId: "step-hold", content: { type: "text", text: "Holding native turn" } });
                 continue;
             }
-            assert.deepEqual(request.params.prompt, [{ type: "text", text: "hello **ACP**" }, { type: "text", text: "second block" }]);
+            assert.deepEqual(request.params.prompt, host ? [{ type: "text", text: host.expected.prompt }] :
+                [{ type: "text", text: "hello **ACP**" }, { type: "text", text: "second block" }]);
             assert.equal(turns, 1);
             update({ sessionUpdate: "agent_thought_chunk", messageId: "step-1", content: { type: "text", text: "Native reasoning" } });
-            update({ sessionUpdate: "agent_message_chunk", messageId: "step-2", content: { type: "text", text: "## Native reply\n\n" } });
-            update({ sessionUpdate: "agent_message_chunk", messageId: "step-2", content: { type: "text", text: "```mermaid\nflowchart TD\n  A-->B\n```" } });
+            const text = host?.expected.assistant_text ?? "## Native reply\n\n```mermaid\nflowchart TD\n  A-->B\n```";
+            const split = host ? Math.floor(text.length / 2) : "## Native reply\n\n".length;
+            update({ sessionUpdate: "agent_message_chunk", messageId: "step-2", content: { type: "text", text: text.slice(0, split) } });
+            update({ sessionUpdate: "agent_message_chunk", messageId: "step-2", content: { type: "text", text: text.slice(split) } });
             update({ sessionUpdate: "tool_call", toolCallId: "native-tool", title: "Write fixture file", kind: "edit",
                 status: "pending", rawInput: { path: "fixture.txt", text: "hello" } });
             send({ id: 700, method: "session/request_permission", params: { sessionId: "native-acp-session",
