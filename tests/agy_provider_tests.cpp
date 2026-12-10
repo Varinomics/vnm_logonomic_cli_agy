@@ -562,6 +562,116 @@ void launch_environment_contract()
         "a launcher that does not invoke Antigravity receives no updater setting");
 }
 
+void session_chat_preparation_contract(const char* executable)
+{
+    Workspace workspace;
+    const Scratch_environment scratch_environment(workspace.path());
+#ifdef _WIN32
+    const auto native_program = workspace.path() / "agy.exe";
+    const auto node_program = workspace.path() / "node.exe";
+    constexpr auto home_name = "USERPROFILE";
+#else
+    const auto native_program = workspace.path() / "agy";
+    const auto node_program = workspace.path() / "node";
+    constexpr auto home_name = "HOME";
+#endif
+    fs::copy_file(fs::absolute(executable), native_program);
+    fs::copy_file(fs::absolute(executable), node_program);
+    const auto program = path_text(native_program);
+    addon::Prepare_request request;
+    request.launcher = {"\"" + program + "\" acp --agent selected-agent --sandbox", "direct", ""};
+    request.launcher_argv = {program, "acp", "--agent", "selected-agent", "--sandbox"};
+    request.working_directory = path_text(workspace.path());
+    request.launch_environment = addon::Launch_environment{};
+    request.launch_environment->platform_id = addon::host_platform_id();
+    request.launch_environment->effective_environment.set(home_name, addon::Json_value(path_text(workspace.path())));
+    request.launch_environment->effective_environment.set("PATH", addon::Json_value(path_text(workspace.path())));
+    request.launch_environment->effective_environment.set("AGY_TEST_VERSION", addon::Json_value("1.5.28"));
+    request.declared_assets = {"assets/agy_acp_chat.mjs", "assets/session_chat_native_endpoint.mjs"};
+    request.session_chat = addon::Session_chat_offer{};
+    const auto prepare = [&request]() {
+        Invocation invocation(addon::k_prepare_operation, addon::encode_prepare_request(request, 3), false,
+            {"launch-preparation", 3});
+        invocation.set_deadline(addon::limits::k_launch_prepare_deadline_ms);
+        agy::handle_preparation(invocation);
+        addon::Contract_failure failure;
+        const auto patch = addon::decode_launch_patch(invocation.result(), &failure, 3);
+        require(invocation.status() == addon::Result_status::SUCCESS && patch &&
+            addon::validate_launch_patch(*patch, request.declared_assets, request.declared_assets, &failure),
+            "explicit ACP preparation returns a valid patch");
+        return *patch;
+    };
+    const auto patch = prepare();
+    require(patch.session_chat && patch.session_chat->available && patch.argv && patch.argv->size() == 10 &&
+        patch.argv->front() == path_text(node_program) && patch.argv->at(1) == "{{asset:assets/agy_acp_chat.mjs}}" &&
+        std::vector<std::string>(patch.argv->begin() + 5, patch.argv->end()) == request.launcher_argv,
+        "explicit ACP replaces only the transport owner and preserves every native argument");
+    require(patch.disposition && patch.disposition->prepared && !patch.disposition->lifecycle_events &&
+        !patch.disposition->coordination_delivery && !patch.apply_managed_configuration,
+        "ACP does not claim terminal hooks, lifecycle or coordination authority");
+    const auto* registration = patch.session_chat->binding.find("registration_file");
+    require(registration && addon::path_from_utf8(registration->as_string()).parent_path() == workspace.path() &&
+        !fs::exists(addon::path_from_utf8(registration->as_string())),
+        "preparation reserves private runtime registration without starting native work");
+
+    // AGY-ACP-001: the regex recognizer splits this attached quoted option.
+    // The independent SDK literal projection defines the actual native words.
+    const auto original_launcher = request.launcher;
+    const auto original_argv = request.launcher_argv;
+    const auto log_file = path_text(workspace.path() / "agy log.txt");
+    request.launcher.script_body = "\"" + program + "\" acp --log-file=\"" + log_file + "\"";
+    request.launcher_argv = {program, "acp", "--log-file=" + log_file};
+    const auto oracle = addon::literal_launcher_invocation(request.launcher, request.launch_environment->platform_id,
+        std::span<const std::string>(request.launcher_argv));
+    require(oracle && oracle->argv == request.launcher_argv,
+        "the SDK oracle retains an attached quoted log path as one native option");
+    const auto quoted = prepare();
+    require(quoted.session_chat && quoted.session_chat->available && quoted.argv && quoted.argv->size() == 8 &&
+        quoted.argv->at(5) == program && quoted.set == patch.set &&
+        std::vector<std::string>(quoted.argv->begin() + 6, quoted.argv->end()) ==
+            std::vector<std::string>(oracle->argv.begin() + 1, oracle->argv.end()),
+        "ACP dispatch uses exactly the validated native argument tail and preserves program/environment evidence");
+    request.launcher = original_launcher;
+    request.launcher_argv = original_argv;
+
+    const auto brief = workspace.path() / "brief.md";
+    std::ofstream(brief) << "Continue the explicit ACP launch.\n";
+    request.initial_prompt = addon::Initial_prompt_request{"Read " + path_text(brief) + " and continue.", path_text(brief)};
+    const auto initial = prepare();
+    addon::Contract_failure failure;
+    require(addon::validate_initial_prompt_acknowledgment(request.initial_prompt, initial, &failure) &&
+        initial.argv->at(4) == "--initial-prompt" && initial.argv->at(5) == request.initial_prompt->text,
+        "ACP submits the requested first user message verbatim through the same new native session");
+    request.initial_prompt.reset();
+
+    request.launch_environment->effective_environment.set("AGY_TEST_VERSION", addon::Json_value("1.5.27"));
+    Invocation older(addon::k_prepare_operation, addon::encode_prepare_request(request, 3), false, {"launch-preparation", 3});
+    older.set_deadline(addon::limits::k_launch_prepare_deadline_ms);
+    agy::handle_preparation(older);
+    require(older.status() == addon::Result_status::UNAVAILABLE && older.reason() == "agy_acp_update_required",
+        "the known older ACP startup incompatibility prevents managed launch without a future-version ceiling");
+    request.launch_environment->effective_environment.set("AGY_TEST_VERSION", addon::Json_value("1.5.28"));
+
+    request.declared_assets.pop_back();
+    const auto missing_asset = prepare();
+    require(!missing_asset.session_chat->available && !missing_asset.argv && !missing_asset.disposition->prepared,
+        "an unavailable ACP bridge leaves the explicit native command unchanged");
+    request.declared_assets.push_back("assets/session_chat_native_endpoint.mjs");
+    request.launcher_argv.pop_back();
+    require(!prepare().session_chat->available, "ACP replacement needs exact frozen launcher argv evidence");
+    request.launcher_argv.push_back("--sandbox");
+    request.launcher.script_body += " --login";
+    request.launcher_argv.push_back("--login");
+    require(!prepare().argv, "native sign-in remains an ordinary native launch without a chat wrapper");
+
+    request.launcher = {"\"" + program + "\"", "direct", ""};
+    request.launcher_argv = {program};
+    const auto terminal = prepare();
+    require(terminal.session_chat && !terminal.session_chat->available &&
+        terminal.session_chat->reason == "agy_chat_requires_explicit_acp_launcher",
+        "ordinary terminal launches never silently switch to ACP");
+}
+
 // Oracle: interactive-initial-prompt@1 and Antigravity's documented
 // --prompt-interactive option, which runs the first turn and keeps the TUI.
 void initial_prompt_contract(const char* executable)
@@ -3290,7 +3400,7 @@ int run_tests(int argc, char** argv)
     require(argc == 2 || argc == 3,
         "usage: agy_provider_tests <package directory> "
         "[--initial-prompt|--resume|--permission-snapshot|--status-line|--hook-root-members|"
-        "--hook-home-provenance|--transcript-tail|--event-diagnostics]");
+        "--hook-home-provenance|--transcript-tail|--event-diagnostics|--session-chat]");
     if (argc == 3) {
         const std::string_view contract = argv[2];
         if (contract == "--event-diagnostics") {
@@ -3300,6 +3410,10 @@ int run_tests(int argc, char** argv)
         if (contract == "--initial-prompt") {
             launcher_contract();
             initial_prompt_contract(argv[0]);
+        }
+        else
+        if (contract == "--session-chat") {
+            session_chat_preparation_contract(argv[0]);
         }
         else
         if (contract == "--resume") {
@@ -3338,6 +3452,7 @@ int run_tests(int argc, char** argv)
     launcher_contract();
     quota_contract(argv[0], addon::path_from_utf8(argv[1]));
     launch_environment_contract();
+    session_chat_preparation_contract(argv[0]);
     initial_prompt_contract(argv[0]);
     resume_contract(argv[0]);
     resume_inspection_adapter_contract(addon::path_from_utf8(argv[1]));

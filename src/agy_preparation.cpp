@@ -1,6 +1,7 @@
 #include "agy_preparation.h"
 #include "agy_launcher.h"
 #include "agy_resume.h"
+#include "agy_session_chat.h"
 #include "agy_startup.h"
 
 #include <logonomic_cli_addon/package_source.h>
@@ -1042,6 +1043,9 @@ void prepare_launch(addon::Invocation_context& context)
     addon::Launch_patch patch;
     patch.profile_storage = request->profile_storage;
     patch.account_context = request->account_context;
+    if (prepare_session_chat(*request, patch, context, started)) {
+        return;
+    }
     const bool recognized = recognize_launcher(request->launcher_argv).has_value();
     const auto hooks = recognized
         ? hook_delivery(request->launcher, request->launch_environment, request->working_directory, context, started)

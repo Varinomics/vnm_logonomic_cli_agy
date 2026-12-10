@@ -181,6 +181,7 @@ add_library(agy_provider STATIC
     src/agy_quota.cpp
     src/agy_resume.cpp
     src/agy_sessions.cpp
+    src/agy_session_chat.cpp
     src/agy_startup.cpp
     src/agy_usage_scan.cpp)
 agy_target(agy_provider)
@@ -218,6 +219,7 @@ logonomic_cli_addon_add_package(agy_package logonomic.cli.agy AGY_PACKAGE_DIRECT
     PROJECT_LICENSE LICENSE
     ADAPTER agy_adapter
     HELPERS agy_helper agy_launch_bridge agy_resume_bridge
+    SESSION_CHAT_ASSET assets/session_chat_native_endpoint.mjs
     INDEX_ARGUMENTS
         --third-party "assets/antigravity-color.png" "notices/lobe_icons_mit.txt"
             "provenance/lobe_icons.json")
@@ -264,6 +266,11 @@ add_test(NAME agy_usage_scan_tests COMMAND agy_usage_scan_tests)
 add_executable(agy_fake_vnmctl tests/agy_fake_vnmctl.cpp)
 agy_target(agy_fake_vnmctl)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
+find_program(AGY_NODE_EXECUTABLE NAMES node REQUIRED)
+add_test(NAME agy_acp_chat_tests COMMAND "${AGY_NODE_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/agy_acp_chat_tests.mjs"
+    "${AGY_PACKAGE_DIRECTORY}/assets/agy_acp_chat.mjs")
+set_tests_properties(agy_acp_chat_tests PROPERTIES TIMEOUT 120)
 set(AGY_RESUME_TEST_FIXTURE_ARGUMENTS)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Interpose native calls only in this test executable, built from the same

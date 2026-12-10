@@ -15,9 +15,10 @@ Lifecycle evidence requires a verified native executable reporting at least
 Antigravity 1.1.11. Newer versions are admitted without an upper allowlist;
 individual hook records must satisfy their observed contract.
 
-The package does not advertise live session chat. See the
-[native chat boundary](docs/session_chat.md) for the available interfaces and
-the required attachment contract.
+The package supports live Logonomic chat for an explicitly selected `agy acp`
+launcher. The ordinary `agy` launcher keeps the native terminal. See the
+[live chat modes](docs/session_chat.md) for setup, native capabilities and
+the launch ownership and evidence boundaries.
 
 ## Hook configuration
 

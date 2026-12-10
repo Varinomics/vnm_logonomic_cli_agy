@@ -4,6 +4,7 @@
 #include "agy_preparation.h"
 #include "agy_quota.h"
 #include "agy_sessions.h"
+#include "agy_session_chat.h"
 #include "agy_usage_scan.h"
 
 #include <logonomic_cli_addon/adapter_runtime.h>
@@ -127,6 +128,10 @@ void invoke(addon::Invocation_context& context)
         if (capability == "structured-session" || capability == "delegated-session") {
             agy::handle_sessions(context);
         }
+        else
+        if (capability == "session-chat") {
+            agy::handle_session_chat(context);
+        }
         else {
             context.reject_unknown_operation();
         }
@@ -148,6 +153,7 @@ int main()
     options.capabilities = {
         {addon::k_launcher_approval_capability_id, addon::k_launcher_approval_version},
         {"presentation", 1}, {"launcher-discovery", 1}, {"launch-preparation", 3},
+        {"managed-assets", 1}, {"session-chat", 2},
         {addon::k_interactive_initial_prompt_capability_id, addon::k_interactive_initial_prompt_version},
         {addon::k_profile_storage_capability_id, addon::k_profile_storage_version},
         {"managed-configuration", 3},
